@@ -1,0 +1,325 @@
+#include "ehr.h"
+#include "mlog.h"
+#include <stdlib.h>
+#include <stdio.h>
+#include <assert.h>
+#include <pthread.h>
+#include <cc_mm.h>
+#include <cc_util.h>
+
+#define XXH_INLINE_ALL
+#include <hash/xxhash.h>
+
+extern mlog_heapinfo_st heap;
+
+// extern struct ring ehr;
+
+static struct ring EHR;
+
+struct ehr_bucket_entry {
+    uint64_t bucket;
+    uint8_t  k;
+    uint8_t  in_use;
+};
+
+static struct ehr_bucket_entry *bucket_map;
+static pthread_rwlock_t bucket_rwlock = PTHREAD_RWLOCK_INITIALIZER;
+/*
+ * Incremented whenever a bucket split factor changes; readers use this to
+ * validate thread-local cached routing state without taking bucket lock.
+ */
+static uint64_t bucket_map_epoch = 1;
+
+static inline uint8_t
+_ehr_bucket_init_k(void)
+{
+    uint8_t init_k = 1;
+    if (EHR.nnodes >= 8) {
+        init_k = 4;
+    } else if (EHR.nnodes >= 4) {
+        init_k = 2;
+    }
+    if (init_k > EHR_BUCKET_SPLIT_MAX) {
+        init_k = EHR_BUCKET_SPLIT_MAX;
+    }
+    if (EHR.nnodes != 0 && init_k > EHR.nnodes) {
+        init_k = (uint8_t)EHR.nnodes;
+    }
+    if (init_k == 0) {
+        init_k = 1;
+    }
+    return init_k;
+}
+
+static int
+compare(const void *a, const void *b)
+{
+    struct ring_item *A = (struct ring_item *) a;
+    struct ring_item *B = (struct ring_item *) b;
+
+    if (A->hvalue < B->hvalue) {
+        return -1;
+    }
+    if (A->hvalue > B->hvalue) {
+        return 1;
+    }
+    return 0;
+}
+
+// 查找上界的函数
+uint32_t upper_bound(uint32_t target) {
+    int left = 0;
+    int right = EHR.nnodes * EHR.n_virtualnodes;
+
+    if(EHR.ritem[right - 1].parent_id < target)
+        return EHR.ritem[left].parent_id;
+
+    while (left < right) {
+        int mid = left + (right - left) / 2;
+
+        if (EHR.ritem[mid].hvalue <= target) {
+            left = mid + 1;
+        } else {
+            right = mid;
+        }
+    }
+    return EHR.ritem[left].parent_id;
+}
+
+uint32_t ehr_hash(const uint64_t akey)
+{
+    return (akey % HASHRING_LENGTH) & 0xFFFFFFFF;
+}
+
+uint32_t ehr_hash2(const uint64_t akey) {
+    uint64_t key = akey;
+    key = (~key) + (key << 21);
+    key = key ^ (key >> 24);
+    key = (key + (key << 3)) + (key << 8);
+    key = key ^ (key >> 14);
+    key = (key + (key << 2)) + (key << 4);
+    key = key ^ (key >> 28);
+    key = key + (key << 31);
+    return (uint32_t)(key % HASHRING_LENGTH) & 0xFFFFFFFF;
+}
+
+uint32_t ehr_xxhash(const uint64_t key) {
+    return (XXH32(&key, sizeof(uint32_t), 0) % HASHRING_LENGTH ) & 0xFFFFFFFF;
+}
+
+static struct ehr_bucket_entry *
+_bucket_lookup(uint64_t bucket, bool create)
+{
+    if (bucket_map == NULL || EHR_BUCKET_MAP_SIZE == 0) {
+        return NULL;
+    }
+
+    uint32_t idx = ehr_xxhash(bucket) % EHR_BUCKET_MAP_SIZE;
+    for (uint32_t i = 0; i < EHR_BUCKET_MAP_SIZE; i++) {
+        struct ehr_bucket_entry *entry = &bucket_map[idx];
+        if (!entry->in_use) {
+            if (!create) {
+                return NULL;
+            }
+            entry->in_use = 1;
+            entry->bucket = bucket;
+            entry->k = _ehr_bucket_init_k();
+            return entry;
+        }
+        if (entry->bucket == bucket) {
+            return entry;
+        }
+        idx = (idx + 1) % EHR_BUCKET_MAP_SIZE;
+    }
+    return NULL;
+}
+
+void EHR_setup()
+{
+    EHR.n_virtualnodes = VIRTUAL_NODE_NUM;
+    EHR.nnodes = heap.n_log;
+    if (EHR.nnodes == 0) {
+        EHR.nnodes = MLOG_NUMBER;
+    }
+
+    // printf("number of virtualnodes = %d\n", EHR.n_virtualnodes);
+    assert(EHR.n_virtualnodes != 0);
+
+    uint32_t ehrlen;
+    struct ring_item *rtmp;
+    struct ring_item *tmp;
+    
+    ehrlen = EHR.n_virtualnodes * EHR.nnodes;
+    EHR.ritem = (struct ring_item *)cc_alloc(ehrlen * sizeof(struct ring_item));
+
+    for(uint32_t i = 0; i < EHR.nnodes; i ++) {
+        uint32_t log_id = i;
+        for(uint32_t j = 0; j < EHR.n_virtualnodes; j ++) {
+            uint32_t virtualid = (log_id << 8) | j;  // move 2 bits to contact i, namely n_virtualnode < 4
+            ((EHR.ritem)[i * EHR.n_virtualnodes + j]).hvalue = ehr_xxhash(virtualid);
+            ((EHR.ritem)[i * EHR.n_virtualnodes + j]).parent_id = log_id;
+        }
+    }
+
+    qsort(EHR.ritem, ehrlen, sizeof(struct ring_item), compare);
+
+    if (bucket_map == NULL) {
+        bucket_map = (struct ehr_bucket_entry *)cc_alloc(
+                EHR_BUCKET_MAP_SIZE * sizeof(struct ehr_bucket_entry));
+        if (bucket_map != NULL) {
+            cc_memset(bucket_map, 0,
+                      EHR_BUCKET_MAP_SIZE * sizeof(struct ehr_bucket_entry));
+        }
+    }
+    __atomic_store_n(&bucket_map_epoch, 1, __ATOMIC_RELAXED);
+}
+
+void EHR_add_node(const uint32_t log_id)
+{
+    // printf("number of virtualnodes = %d\n", EHR.n_virtualnodes);
+    assert(EHR.n_virtualnodes != 0);
+
+    uint32_t ehrlen;
+    struct ring_item *rtmp;
+    struct ring_item *tmp;
+    
+    ehrlen = EHR.n_virtualnodes * (EHR.nnodes + 1);
+    rtmp = (struct ring_item *)cc_alloc(ehrlen * sizeof(struct ring_item));
+
+
+    if(EHR.nnodes != 0) {
+        for(int i = 0; i < EHR.n_virtualnodes * EHR.nnodes; i ++) {
+            rtmp[i].hvalue = EHR.ritem[i].hvalue;
+            rtmp[i].parent_id = EHR.ritem[i].parent_id;
+        }
+    }
+
+    for(int i = EHR.n_virtualnodes * EHR.nnodes; i < ehrlen; i ++) {
+        tmp = (struct ring_item *)cc_alloc(sizeof(struct ring_item));
+        uint32_t virtualid = (log_id << 2) | (i - EHR.n_virtualnodes * EHR.nnodes);  // move 2 bits to contact i, namely n_virtualnode < 4
+        tmp->hvalue = ehr_xxhash(virtualid);
+        tmp->parent_id = log_id;
+        rtmp[i] = *tmp;
+        tmp = NULL;
+    }
+
+    EHR.nnodes ++;
+
+    tmp = EHR.ritem;
+    EHR.ritem = rtmp;
+    rtmp = NULL;
+    free(tmp);
+
+    qsort(EHR.ritem, ehrlen, sizeof(struct ring_item), compare);
+}
+
+void EHR_remove_node(uint32_t log_id)
+{
+    assert(EHR.nnodes != 0);
+
+    uint32_t ehrlen;
+    struct ring_item *rtmp;
+    struct ring_item *tmp;
+    int j  = 0;
+
+    ehrlen = EHR.n_virtualnodes * (EHR.nnodes - 1);
+
+    rtmp = (struct ring_item *)cc_alloc(ehrlen * sizeof(struct ring_item));
+
+    for(int i = 0; i < EHR.n_virtualnodes * EHR.nnodes; i ++) {
+        if(EHR.ritem[i].parent_id != log_id){
+            assert(j < ehrlen);
+            rtmp[j].hvalue = EHR.ritem[i].hvalue;
+            rtmp[j].parent_id = EHR.ritem[i].parent_id;
+            j ++;
+        }
+    }
+
+    tmp = EHR.ritem;
+    EHR.ritem = rtmp;
+    rtmp = NULL;
+    free(tmp);
+}
+
+static inline uint64_t
+_ehr_bucket_key(uint64_t exp_time)
+{
+    return exp_time / (TIME_WINDOW * EHR_BUCKET_GROUP);
+}
+
+bool
+EHR_try_grow_bucket(const uint64_t exp_time)
+{
+    uint64_t bucket = _ehr_bucket_key(exp_time);
+    uint8_t max_k = EHR.nnodes < EHR_BUCKET_SPLIT_MAX
+                        ? (uint8_t)EHR.nnodes
+                        : (uint8_t)EHR_BUCKET_SPLIT_MAX;
+
+    pthread_rwlock_wrlock(&bucket_rwlock);
+    struct ehr_bucket_entry *entry = _bucket_lookup(bucket, true);
+    if (entry == NULL) {
+        pthread_rwlock_unlock(&bucket_rwlock);
+        return false;
+    }
+
+    if (entry->k >= max_k) {
+        pthread_rwlock_unlock(&bucket_rwlock);
+        return false;
+    }
+
+    entry->k++;
+    __atomic_add_fetch(&bucket_map_epoch, 1, __ATOMIC_RELAXED);
+    pthread_rwlock_unlock(&bucket_rwlock);
+    return true;
+}
+
+uint32_t
+EHR_get_node(const uint64_t exp_time, uint32_t key_hash)
+{
+    static __thread uint64_t tls_bucket = UINT64_MAX;
+    static __thread uint8_t tls_k = 1;
+    static __thread uint32_t tls_base = 0;
+    static __thread uint64_t tls_epoch = 0;
+
+    uint64_t bucket = _ehr_bucket_key(exp_time);
+    uint32_t nnodes = EHR.nnodes;
+    uint32_t base = 0;
+    uint8_t k = 1;
+    uint8_t max_k = EHR.nnodes < EHR_BUCKET_SPLIT_MAX
+                        ? (uint8_t)EHR.nnodes
+                        : (uint8_t)EHR_BUCKET_SPLIT_MAX;
+    uint64_t epoch = __atomic_load_n(&bucket_map_epoch, __ATOMIC_RELAXED);
+
+    if (bucket == tls_bucket && epoch == tls_epoch) {
+        k = tls_k;
+        base = tls_base;
+    } else {
+        pthread_rwlock_rdlock(&bucket_rwlock);
+        struct ehr_bucket_entry *entry = _bucket_lookup(bucket, false);
+        if (entry != NULL && entry->k > 0) {
+            k = entry->k;
+        }
+        pthread_rwlock_unlock(&bucket_rwlock);
+
+        base = ehr_xxhash(bucket) % nnodes;
+        tls_bucket = bucket;
+        tls_k = k;
+        tls_base = base;
+        tls_epoch = epoch;
+    }
+
+    if (k > max_k) {
+        k = max_k;
+    }
+
+    uint32_t sub = (k > 1) ? (key_hash % k) : 0;
+
+    return (base + sub) % nnodes;
+}
+
+bool
+EHR_try_rotate_bucket(const uint64_t exp_time)
+{
+    (void)exp_time;
+    return false;
+}

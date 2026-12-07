@@ -1,0 +1,93 @@
+# Compiled Object files
+*.lo
+*.o
+/_bin
+/_site
+
+# Compiled Dynamic libraries
+*.so
+
+# Compiled Static libraries
+*.la
+*.a
+
+# Compiled misc
+*.dep
+*.gcda
+*.gcno
+*.gcov
+
+# Packages
+*.tar.gz
+*.tar.bz2
+
+# Logs
+*.log
+
+# Temporary
+/_build
+/build_*
+/build
+/result
+build/
+*.swp
+*.~
+*.project
+*.cproject
+*.make
+*.marks
+*.lock
+
+#vscode
+/.vscode
+.vscode/
+
+# cscope
+cscope.out
+
+# CLion
+/.idea
+lcov
+
+# python compiled files
+*.pyc
+
+cdb.rs
+*.cdb
+compile_commands.json
+
+*.cmd
+/core
+CMAKE_BINARY_DIR
+
+# CMake generates a .cargo/config which is specific to the local
+# setup. We don't want to include it within the repo
+.cargo
+
+# Cargo build directory
+/target
+benchmarks/config
+*.svg
+.vscode/
+tags
+tags-*
+scripts/screenlog.0
+core.3972419
+dlog.txt
+scripts/session_mlog_change_timeline_20260316.md
+scripts/replay_session_mlog_20260316.sh
+hashtime*.txt
+scripts/*.conf
+scripts/quick_matrix_local.sh
+*.data
+tests/*
+!tests/ehr_k_gc_eff.sh
+!tests/run_mlog_ablation.sh
+!tests/mlog_ablation.md
+tmp/*
+perf.data.old
+src/storage/mlog/hashtable.c.pre_ttl_expand_backup
+src/storage/mlog/hashtable.c.ttlreclaim1
+src/storage/mlog/item.c.pre_reclaim_scale_backup
+/traces/build/
+/artifact/docker-output/
