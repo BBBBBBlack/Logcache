@@ -91,3 +91,4 @@ src/storage/mlog/hashtable.c.ttlreclaim1
 src/storage/mlog/item.c.pre_reclaim_scale_backup
 /traces/build/
 /artifact/docker-output/
+/artifact/paper/

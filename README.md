@@ -11,7 +11,7 @@ The paper's evaluation environment and the tested tools are:
 - Python 3.10.13 with `venv`, GNU Awk 5.1.0
 - `matplotlib==3.10.9`, `numpy==2.2.6` for plotting
 - `curl`, `zstd`, `sha1sum` for downloading and preparing raw traces
-- Docker Engine for the container route
+- Docker Engine (tested with 29.1.3) for the container route
 
 The preconfigured evaluation server already has the replay and plotting environment. The Docker image builds the replay binaries and installs the Python plotting dependencies. No GPU is required.
 
