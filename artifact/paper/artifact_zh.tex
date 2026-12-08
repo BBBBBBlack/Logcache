@@ -30,7 +30,8 @@
 本 artifact 提供 LogCache、三种基线缓存（Segcache、Slab、LHD）、轨迹下载与转换工具，
 以及实验 1--9 的回放脚本，对应论文图 8--15；采集吞吐量、延迟、未命中率、
 消融、GC 和运行时内存指标，并自动生成 PDF。
-表 II 的精确元数据统计尚未提供；未确认信息标为 \texttt{xx}。
+Exp\#9 覆盖图 15 的运行时 RSS；当前脚本不生成表 II 的分项元数据统计。
+未确认信息标为 \texttt{xx}。
 
 \subsection{Artifact 检查清单}
 {\small
@@ -48,13 +49,14 @@
     Python 3.10.13、GNU Awk 5.1.0；Docker 可选。
   \item {\bf 硬件：} 论文平台为双路共 32 核 Xeon Gold 5218、
     256\,GB 内存、1\,TB NVMe。
-  \item {\bf 运行状态：} 不自动清除页缓存或绑定 CPU。
+  \item {\bf 运行状态：} 脚本不固定 CPU/NUMA，也不清理页缓存。
   \item {\bf 执行方式：} 顺序回放、单客户端线程；默认重复 1--5 次。
   \item {\bf 指标：} MQPS、纳秒延迟、未命中率、GC 字节数、RSS。
   \item {\bf 输出：} 日志、指标与延迟 CSV、PDF 图。
   \item {\bf 实验：} Exp\#1--9，对应图 8--15。
-  \item {\bf 所需磁盘空间（约）：} 转换后轨迹占 99.1\,GiB；
-    原始下载、解压及结果另需 \texttt{xx}\,GiB。
+  \item {\bf 所需磁盘空间（约）：} 约 450\,GiB 可用空间：
+    转换后轨迹 99.1\,GiB，原始及压缩轨迹约 300\,GiB，
+    其余用于构建和结果。
   \item {\bf 准备耗时（约）：} \texttt{xx}。
   \item {\bf 完成实验耗时（约）：} \texttt{xx}。
   \item {\bf 是否公开：} \texttt{xx}。
@@ -67,9 +69,10 @@
 
 \subsection{描述}
 \subsubsection{如何获取}
-GitHub 仓库地址及版本为 \texttt{xx}。
+源码仓库地址为 \url{https://github.com/BBBBBBlack/Logcache.git}。
 下文以克隆到 \path{~/Logcache/} 为例，也可使用其他目录。
-预装评审服务器的连接说明将通过 HPCA 投稿系统提供。
+预装评审服务器的 SSH 地址为 \texttt{free.idcfengye.com:18888}，
+用户名和密码均为 \texttt{logcache-a}。
 仓库包含缓存实现、回放程序、\path{traces/} 数据获取与
 转换工具，以及 \path{artifact/} 实验和绘图脚本。
 
@@ -98,7 +101,7 @@ GPU & 不需要\\
   \item Python 3.10.13、GNU Awk 5.1.0（回放脚本）。
   \item \texttt{matplotlib==3.10.9}、\texttt{numpy==2.2.6}（绘图）。
   \item \texttt{curl}、\texttt{zstd}、\texttt{sha1sum}（原始轨迹）。
-  \item Docker Engine \texttt{xx}（容器路线）。
+  \item Docker Engine 29.1.3（容器路线，经测试）。
 \end{itemize}
 }
 预装服务器已配置上述依赖。
@@ -118,10 +121,11 @@ Twitter 原始文件是压缩的排序 CSV，Meta 原始数据是五份 CSV。
 \subsection{安装}
 \textbf{预装服务器。}
 源码、回放程序、Python 依赖和转换后的轨迹已配置好。
-评审按照 HPCA 投稿系统提供的说明连接，无需构建或准备数据。
+评审使用上述 SSH 地址和账号密码连接，无需构建或准备数据；
+预装源码位于 \path{~/Logcache/}。
 
 \textbf{源码和 Docker。}
-将 GitHub 仓库（地址为 \texttt{xx}）克隆至 \path{~/Logcache/}。
+将上述 GitHub 仓库克隆至 \path{~/Logcache/}。
 在宿主机安装 Docker；若要从原始数据准备轨迹，还需
 \texttt{curl}、\texttt{zstd} 和 \texttt{sha1sum}。
 以下命令下载七条实验轨迹并转换到一个新的数据目录：
@@ -148,14 +152,13 @@ traces/build/wcMeta \
   --output "$data_root/segbin/meta202401.bin"
 \end{verbatim}
 }
-\path{artifact/docker/run.sh} 首次使用时构建镜像，
-此后复用；修改源码后可传 \texttt{--rebuild}。
-
 \subsection{实验工作流}
 \textbf{预装服务器。}
-连接后从已配置的目录执行：
+通过 SSH 连接后，从已配置的目录执行：
 {\scriptsize
 \begin{verbatim}
+ssh -p 18888 logcache-a@free.idcfengye.com
+cd ~/Logcache
 bash artifact/exp1.sh --traces 26 --repeat 1
 \end{verbatim}
 }
@@ -172,7 +175,7 @@ done
 
 \textbf{Docker。}
 从源码目录将转换后的宿主机轨迹传给启动脚本；
-脚本构建或复用镜像并打开容器 shell：
+脚本首次使用时构建镜像，此后复用，并打开容器 shell：
 {\scriptsize
 \begin{verbatim}
 cd ~/Logcache
@@ -183,7 +186,9 @@ bash artifact/docker/experiment.sh exp1 \
   --traces 26 --repeat 1
 \end{verbatim}
 }
-其他实验将 \texttt{exp1} 换为 \texttt{exp2}--\texttt{exp9}。
+修改源码后，可向 \path{artifact/docker/run.sh} 传入
+\texttt{--rebuild} 重新构建镜像。其他实验将 \texttt{exp1}
+换为 \texttt{exp2}--\texttt{exp9}。
 要执行全部九个实验，可在容器内运行：
 {\scriptsize
 \begin{verbatim}
@@ -242,19 +247,15 @@ HASH\_SET 的操作延迟分解；图 13 比较完整设计与组件消融；
 论文中基线的 RSS 为 LogCache 的 1.08--1.86 倍。
 
 \subsection{实验自定义}
-所有入口支持 \texttt{--traces}，例如 \texttt{--traces 26,45,meta}。
-九个入口均支持 \texttt{--repeat 5}；Exp\#1--8 也支持 \texttt{REPEAT=5}。
-图宽和图例随轨迹子集调整，重复运行按均值和样本标准差误差条汇总。
-Exp\#1--3 支持 \texttt{MEM\_PROFILES}、\texttt{BUILD\_DIR}、\texttt{OUT\_DIR}。
-迁移轨迹用 \texttt{TRACE\_PATH\_TO}，但 Exp\#5 使用 \texttt{TRACE\_DIR}，
-Exp\#9 使用 \texttt{--trace-dir}。
+所有入口支持 \texttt{--traces}（如 \texttt{--traces 26,45,meta}）
+和 \texttt{--repeat 5}。Exp\#1--3 可用 \texttt{MEM\_PROFILES}
+选择缓存容量档位，如 \texttt{wss}、\texttt{largemem}、
+\texttt{smallmem}。
 
 \subsection{说明}
-部分 LC/SC 容量与表 I 不一致，尤其是 cluster3、7、45；论文对应容量表为 \texttt{xx}，
-完整复现前需解决差异。表 II 精确统计仍为 \texttt{xx}。
-Exp\#9 自动绘制相对 LogCache 的 RSS；Exp\#4 用清单关联样本与运行，
-基于完整样本绘制箱线图，上须为 P99。
-允许偏差及 CPU/NUMA/缓存控制设置为 \texttt{xx}。
+\path{scripts/missratiomem.csv} 中部分轨迹的 LC/SC 容量
+与论文表 I 不一致，尤其是 cluster3、7、45。要使用论文的容量设置，
+需提供与表 I 对应的容量表。
 
 \subsection{评审方法}
 提交、评审及徽章授予方法：

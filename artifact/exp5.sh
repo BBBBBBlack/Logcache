@@ -18,8 +18,31 @@ DRY_RUN="${DRY_RUN:-0}"
 RESUME="${RESUME:-0}"
 DEFER_TRACES="${DEFER_TRACES:-}"
 
+# Keep TRACE_DIR as the environment fallback; --trace-dir matches Exp#9.
+trace_args=()
+while (($#)); do
+    case "$1" in
+        --trace-dir)
+            if [[ $# -lt 2 || -z "$2" || "$2" == --* ]]; then
+                echo "--trace-dir requires a directory" >&2
+                exit 2
+            fi
+            TRACE_DIR="$2"
+            shift 2
+            ;;
+        -h|--help)
+            echo "Usage: bash artifact/exp5.sh [--traces LIST] [--repeat N] [--trace-dir DIR]"
+            echo "Default paper traces: 3,7,26,34,45,50,meta"
+            exit 0
+            ;;
+        *)
+            trace_args+=("$1")
+            shift
+            ;;
+    esac
+done
 source "$ROOT/artifact/scripts/trace_selection.sh"
-artifact_parse_traces "3,7,26,34,45,50,meta" "$@"
+artifact_parse_traces "3,7,26,34,45,50,meta" "${trace_args[@]}"
 source "$ROOT/artifact/scripts/plot_results.sh"
 artifact_plot_check
 REPLAY_TABLE="$(mktemp "${TMPDIR:-/tmp}/exp5_traces_XXXX.csv")"
