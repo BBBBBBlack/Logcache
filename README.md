@@ -119,17 +119,17 @@ A preconfigured physical server is available for reviewers. Connection instructi
 ### Evaluation workflow
 
 1. Choose a trace and repetition count. A short run is `--traces 26 --repeat 1`; omit these options for the script defaults.
-2. Run the desired `artifact/expN.sh` on the preconfigured server, or `artifact/docker/experiment.sh expN` inside Docker.
+2. Run the desired `artifact/expN.sh` on the preconfigured server, or `artifact/docker/experiment.sh expN` inside Docker. ★ marks the key results.
 3. Inspect `summary.csv`, logs, and PDF figures in that route's `expN` results directory. Exp#4 also writes latency CSVs; Exp#8 writes a `summary_k_sweep.csv` file.
 4. Compare the resulting figures with Figures 8--15 in [the paper](artifact/paper/LogCache.pdf).
 
 | Experiment | Paper figure | Evaluation |
 | --- | --- | --- |
-| Exp#1 | Figure 8 | Hit-only throughput |
-| Exp#2 | Figure 9 | P50/P95 latency |
-| Exp#3 | Figure 10 | Miss ratio |
+| Exp#1★ | Figure 8 | Hit-only throughput |
+| Exp#2★ | Figure 9 | P50/P95 latency |
+| Exp#3★ | Figure 10 | Miss ratio |
 | Exp#4 | Figure 11 | Per-operation latency breakdown |
-| Exp#5 | Figure 13 | Component ablation |
+| Exp#5★ | Figure 13 | Component ablation |
 | Exp#6 | Figure 12 (left) | Heap capacity versus throughput |
 | Exp#7 | Figure 12 (right) | Log count versus throughput |
 | Exp#8 | Figure 14 | EHR candidate count versus GC behavior |
@@ -137,9 +137,6 @@ A preconfigured physical server is available for reviewers. Connection instructi
 
 The plotting scripts run after each experiment and place PDFs under the corresponding `charts/` directory. Supported trace choices and repeat counts are documented in [the artifact appendix](artifact/paper/artifact.tex).
 
-### Expected runtime
-
-Preparation time: `xx`. Full reproduction time: `xx`. Runtime depends on selected traces, cache capacities, repetition count, and host hardware.
 
 ### Notes
 
