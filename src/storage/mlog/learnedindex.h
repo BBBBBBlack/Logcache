@@ -27,6 +27,10 @@ learnedindex_teardown(void);
 bool
 learnedindex_run(proc_time_i now);
 
+/* Apply queued index updates without waiting for the next GC scan. */
+void
+learnedindex_drain(void);
+
 bool
 learnedindex_log_has_expired(uint32_t log_id, proc_time_i now);
 
@@ -36,15 +40,16 @@ learnedindex_log_has_expired(uint32_t log_id, proc_time_i now);
 size_t
 learnedindex_delete_expired(uint32_t log_id, proc_time_i now);
 
-void
+bool
 learnedindex_record_insert(uint32_t log_id, uint32_t offset, uint32_t exp_time);
 
 void
-learnedindex_record_delete(uint32_t log_id, uint32_t offset, uint32_t exp_time);
+learnedindex_record_delete(uint32_t log_id, uint32_t offset, uint32_t exp_time,
+                           bool tracked);
 
 void
 learnedindex_record_move(uint32_t log_id, uint32_t old_offset, uint32_t new_offset,
-        uint32_t exp_time);
+        uint32_t exp_time, bool tracked);
 
 #ifdef __cplusplus
 }

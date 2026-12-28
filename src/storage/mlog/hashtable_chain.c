@@ -166,7 +166,8 @@ hashtable_put_prehashed(struct item *it, uint64_t log_id, uint64_t offset,
                 prev->deleted = 1;
                 mlog_log_account_delete(&heap.mlogs[old->log_id], (uint32_t)sz);
                 learnedindex_record_delete(old->log_id, old->offset,
-                                           prev->expiration_time);
+                                           prev->expiration_time,
+                                           item_li_tracked(prev));
             }
         }
         old->log_id = (uint32_t)log_id;
@@ -417,7 +418,8 @@ chain_reclaim_pass(size_t need_bytes, proc_time_i now, proc_time_i cutoff)
                 it->deleted = 1;
                 mlog_log_account_delete(&heap.mlogs[entry->log_id], (uint32_t)sz);
                 learnedindex_record_delete(entry->log_id, entry->offset,
-                                           it->expiration_time);
+                                           it->expiration_time,
+                                           item_li_tracked(it));
                 reclaimed += sz;
                 chain_remove(slot);
                 continue;

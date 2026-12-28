@@ -2560,6 +2560,7 @@ compact_item_on_log_for_insert_quick(uint32_t log_id, size_t need_sz,
         }
 
         uint32_t exp_time = src_it->expiration_time;
+        bool li_tracked = item_li_tracked(src_it);
         bool is_live = (!src_it->deleted && !item_is_expired(src_it, now));
         bool drop_live =
             is_live &&
@@ -2569,7 +2570,8 @@ compact_item_on_log_for_insert_quick(uint32_t log_id, size_t need_sz,
             uint64_t hv = _mlog_item_key_hash64(src_it);
             hashtable_evict_prehashed((const char *)item_key(src_it), src_it->klen,
                                       (uint64_t)log_id, (uint64_t)src_offset, hv);
-            learnedindex_record_delete(log_id, src_offset, exp_time);
+            learnedindex_record_delete(log_id, src_offset, exp_time,
+                                       li_tracked);
             if (drop_live) {
                 selected_idx++;
             }
@@ -2590,12 +2592,13 @@ compact_item_on_log_for_insert_quick(uint32_t log_id, size_t need_sz,
         if (relinked) {
             if (new_offset != src_offset) {
                 learnedindex_record_move(log_id, src_offset, new_offset,
-                                         new_it->expiration_time);
+                                         new_it->expiration_time, li_tracked);
             }
             dst_offset += (uint32_t)it_sz;
             compacted_items += 1;
         } else {
-            learnedindex_record_delete(log_id, src_offset, exp_time);
+            learnedindex_record_delete(log_id, src_offset, exp_time,
+                                       li_tracked);
         }
 
         src_offset += (uint32_t)it_sz;
@@ -2869,7 +2872,8 @@ garbage_collection(uint32_t log_id)
                 item_key(it), it->klen, log_id, offset, log_id, new_off);
             if (relinked) {
                 learnedindex_record_move(log_id, offset, new_off,
-                                         it->expiration_time);
+                                         it->expiration_time,
+                                         item_li_tracked(it));
                 backup_live_bytes += (uint32_t)it_sz;
                 backup_live_items += 1;
                 backup_total_bytes += (uint32_t)it_sz;
@@ -2877,12 +2881,14 @@ garbage_collection(uint32_t log_id)
                 moved += 1;
                 moved_bytes += (uint64_t)it_sz;
             } else {
-                learnedindex_record_delete(log_id, offset, it->expiration_time);
+                learnedindex_record_delete(log_id, offset, it->expiration_time,
+                                           item_li_tracked(it));
             }
         } else {
             struct bstring key = {.data = item_key(it), .len = it->klen};
             hashtable_evict((const char *)key.data, key.len, log_id, offset);
-            learnedindex_record_delete(log_id, offset, it->expiration_time);
+            learnedindex_record_delete(log_id, offset, it->expiration_time,
+                                       item_li_tracked(it));
             deleted += 1;
             deleted_bytes += (uint64_t)it_sz;
         }

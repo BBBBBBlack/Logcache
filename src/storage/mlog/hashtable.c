@@ -1112,7 +1112,8 @@ _retire_entry_item(uint32_t log_id, uint32_t offset, proc_time_i now,
                 mlog_log_account_delete(log, (uint32_t)fast_sz);
             }
             if (do_li_delete) {
-                learnedindex_record_delete(log_id, offset, it->expiration_time);
+                learnedindex_record_delete(log_id, offset, it->expiration_time,
+                                           item_li_tracked(it));
             }
             if (log_pinned) {
                 _entry_unpin_log(log_id);
@@ -1165,7 +1166,8 @@ _retire_entry_item(uint32_t log_id, uint32_t offset, proc_time_i now,
             mlog_log_account_delete(log, (uint32_t)it_sz);
         }
         if (do_li_delete) {
-            learnedindex_record_delete(log_id, offset, it->expiration_time);
+            learnedindex_record_delete(log_id, offset, it->expiration_time,
+                                       item_li_tracked(it));
         }
     }
 

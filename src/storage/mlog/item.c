@@ -1303,6 +1303,7 @@ _item_define(struct item *it, const struct bstring *key,
     it->klen = key->len;
     it->expiration_time = exp_time;
     it->log_id = log_id;
+    it->reserved[0] = 0;
     
     cc_memcpy(item_key(it), key->data, key->len);
 
@@ -4162,7 +4163,8 @@ item_insert(struct item *it)
          * heap lock to keep set critical section short.
          */
         if (_li_should_record(log_id, it->expiration_time)) {
-            learnedindex_record_insert(log_id, offset, it->expiration_time);
+            item_li_set_tracked(it, learnedindex_record_insert(
+                log_id, offset, it->expiration_time));
         }
     } else {
         MLOG_DEBUG_INC(g_debug_item_insert_fail);
@@ -4281,7 +4283,8 @@ item_get(const struct bstring *key, uint64_t *cas)
                                 mlog_log_account_delete(log, (uint32_t)sz);
                             }
                             learnedindex_record_delete(log_id, offset,
-                                                       it->expiration_time);
+                                                       it->expiration_time,
+                                                       item_li_tracked(it));
                         }
                     }
                 }
@@ -4335,7 +4338,7 @@ slow_path:
                             it->deleted = 1;
                             mlog_log_account_delete(log, (uint32_t)sz);
                         }
-                        li_delete = true;
+                        li_delete = item_li_tracked(it);
                         li_log_id = log_id;
                         li_offset = offset;
                         li_exp = it->expiration_time;
@@ -4343,7 +4346,8 @@ slow_path:
                 }
                 mlog_heap_rdunlock();
                 if (li_delete) {
-                    learnedindex_record_delete(li_log_id, li_offset, li_exp);
+                    learnedindex_record_delete(li_log_id, li_offset, li_exp,
+                                               true);
                 }
                 return NULL;
             }
@@ -4469,7 +4473,8 @@ item_get_status(const struct bstring *key)
                             mlog_log_account_delete(log, (uint32_t)sz);
                         }
                         learnedindex_record_delete(log_id, offset,
-                                                   it->expiration_time);
+                                                   it->expiration_time,
+                                                   item_li_tracked(it));
                     }
                 }
             }
@@ -5781,7 +5786,8 @@ item_delete(const struct bstring *key)
                 it->deleted = 1;
                 mlog_log_account_delete(&heap.mlogs[log_id], (uint32_t)sz);
             }
-            learnedindex_record_delete(log_id, offset, it->expiration_time);
+            learnedindex_record_delete(log_id, offset, it->expiration_time,
+                                       item_li_tracked(it));
         }
     }
     mlog_heap_rdunlock();

@@ -23,9 +23,21 @@ struct item {
     uint8_t is_num : 1;      /* whether this is a number */
     uint8_t deleted : 1;     /* whether this item is deleted */
     uint8_t olen : 6;        /* option length */
-    uint8_t reserved[3];      /* keep payload naturally aligned */
+    uint8_t reserved[3];      /* [0]: expiration-index entry queued */
     char end[1];              /* start of optional data, key, value */  
 };
+
+static inline bool
+item_li_tracked(const struct item *it)
+{
+    return __atomic_load_n(&it->reserved[0], __ATOMIC_ACQUIRE) != 0;
+}
+
+static inline void
+item_li_set_tracked(struct item *it, bool tracked)
+{
+    __atomic_store_n(&it->reserved[0], tracked ? 1 : 0, __ATOMIC_RELEASE);
+}
 
 static inline uint32_t
 item_keylen(const struct item *const it)

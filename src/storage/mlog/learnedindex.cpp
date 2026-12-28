@@ -81,7 +81,7 @@ struct index_t {
     std::map<li_key, uint64_t> entries;
 
     void insert(const li_key &key, uint64_t value) { entries[key] = value; }
-    void remove(const li_key &key) { entries.erase(key); }
+    bool remove(const li_key &key) { return entries.erase(key) != 0; }
     void range_scan(const li_key &begin, const li_key &end,
                     std::vector<std::pair<li_key, uint64_t>> &out) const
     {
@@ -101,8 +101,24 @@ static uint32_t g_nlog = 0;
 static bool g_ready = false;
 static bool g_disabled_fast = false;
 static std::vector<uint32_t> g_expired_cnt;
+static std::vector<proc_time_i> g_last_queued_at;
 static proc_time_i g_last_scan_at = 0;
 static constexpr uint32_t kTrackHorizonSec = 48U * 3600U;
+static constexpr size_t kPendingLimit = 16384;
+
+enum class li_event_kind : uint8_t { insert, remove, move };
+
+struct li_event {
+    li_key old_key;
+    li_key new_key;
+    li_event_kind kind;
+};
+
+static std::mutex g_queue_mtx;
+static std::mutex g_apply_mtx;
+static std::vector<li_event> g_pending;
+static std::vector<li_event> g_processing;
+
 
 static inline li_key
 make_key(uint32_t exp, uint32_t log_id, uint32_t offset)
@@ -143,6 +159,64 @@ should_track_expiration(uint32_t exp_time)
     return (uint64_t)exp_time <= horizon_end;
 }
 
+static void
+drain_pending(void)
+{
+    std::lock_guard<std::mutex> apply_guard(g_apply_mtx);
+    {
+        std::lock_guard<std::mutex> queue_guard(g_queue_mtx);
+        if (g_pending.empty()) {
+            return;
+        }
+        g_pending.swap(g_processing);
+    }
+
+    std::unique_lock<std::shared_mutex> index_guard(g_index_mtx);
+    for (const li_event &event : g_processing) {
+        switch (event.kind) {
+        case li_event_kind::insert:
+            g_index->insert(event.new_key,
+                            pack_val(event.new_key.log_id, event.new_key.offset));
+            if (event.new_key.exp <= (uint32_t)g_last_scan_at) {
+                g_expired_cnt[event.new_key.log_id]++;
+            }
+            break;
+        case li_event_kind::remove:
+            if (g_index->remove(event.old_key) &&
+                event.old_key.exp <= (uint32_t)g_last_scan_at &&
+                g_expired_cnt[event.old_key.log_id] > 0) {
+                g_expired_cnt[event.old_key.log_id]--;
+            }
+            break;
+        case li_event_kind::move:
+            if (!g_index->remove(event.old_key) &&
+                event.new_key.exp <= (uint32_t)g_last_scan_at) {
+                g_expired_cnt[event.new_key.log_id]++;
+            }
+            g_index->insert(event.new_key,
+                            pack_val(event.new_key.log_id, event.new_key.offset));
+            break;
+        }
+    }
+    g_processing.clear();
+}
+
+static void
+enqueue_event(const li_event &event)
+{
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> guard(g_queue_mtx);
+            if (g_pending.size() < kPendingLimit) {
+                g_pending.push_back(event);
+                return;
+            }
+        }
+        // Backpressure preserves delete/move events instead of leaving stale keys.
+        drain_pending();
+    }
+}
+
 } // namespace
 
 extern "C" {
@@ -164,6 +238,7 @@ learnedindex_setup(void)
         g_disabled_fast = true;
         g_nlog = 0;
         g_expired_cnt.clear();
+        g_last_queued_at.clear();
         g_last_scan_at = 0;
         log_info("learnedindex disabled in single-thread lock-free mode");
         return;
@@ -175,7 +250,10 @@ learnedindex_setup(void)
 
     g_nlog = heap.n_log;
     g_index = new index_t();
+    g_pending.reserve(kPendingLimit);
+    g_processing.reserve(kPendingLimit);
     g_expired_cnt.assign(g_nlog, 0);
+    g_last_queued_at.assign(g_nlog, 0);
     g_last_scan_at = 0;
     g_ready = true;
 }
@@ -188,45 +266,42 @@ learnedindex_teardown(void)
         return;
     }
 
+    drain_pending();
     delete g_index;
     g_index = nullptr;
     g_nlog = 0;
     g_expired_cnt.clear();
+    g_last_queued_at.clear();
     g_last_scan_at = 0;
+    g_pending.clear();
+    g_processing.clear();
     g_ready = false;
 }
 
-void
+bool
 learnedindex_record_insert(uint32_t log_id, uint32_t offset, uint32_t exp_time)
 {
     if (g_disabled_fast) {
-        return;
+        return false;
     }
     if (!g_ready || log_id >= g_nlog) {
-        return;
+        return false;
     }
 
     if (!should_track_expiration(exp_time)) {
-        return;
+        return false;
     }
 
     li_key key = make_key(exp_time, log_id, offset);
-    uint64_t val = pack_val(log_id, offset);
-
-    /*
-     * LI is advisory for GC scheduling; do not block foreground set when
-     * background scan currently holds shared lock.
-     */
-    if (g_index_mtx.try_lock()) {
-        g_index->insert(key, val);
-        g_index_mtx.unlock();
-    }
+    enqueue_event({key, key, li_event_kind::insert});
+    return true;
 }
 
 void
-learnedindex_record_delete(uint32_t log_id, uint32_t offset, uint32_t exp_time)
+learnedindex_record_delete(uint32_t log_id, uint32_t offset, uint32_t exp_time,
+                           bool tracked)
 {
-    if (g_disabled_fast) {
+    if (!tracked || g_disabled_fast) {
         return;
     }
     if (!g_ready || log_id >= g_nlog) {
@@ -238,16 +313,14 @@ learnedindex_record_delete(uint32_t log_id, uint32_t offset, uint32_t exp_time)
     }
 
     li_key key = make_key(exp_time, log_id, offset);
-
-    std::unique_lock<std::shared_mutex> guard(g_index_mtx);
-    g_index->remove(key);
+    enqueue_event({key, key, li_event_kind::remove});
 }
 
 void
 learnedindex_record_move(uint32_t log_id, uint32_t old_offset, uint32_t new_offset,
-        uint32_t exp_time)
+        uint32_t exp_time, bool tracked)
 {
-    if (g_disabled_fast) {
+    if (!tracked || g_disabled_fast) {
         return;
     }
     if (!g_ready || log_id >= g_nlog) {
@@ -260,11 +333,15 @@ learnedindex_record_move(uint32_t log_id, uint32_t old_offset, uint32_t new_offs
 
     li_key old_key = make_key(exp_time, log_id, old_offset);
     li_key new_key = make_key(exp_time, log_id, new_offset);
-    uint64_t val = pack_val(log_id, new_offset);
+    enqueue_event({old_key, new_key, li_event_kind::move});
+}
 
-    std::unique_lock<std::shared_mutex> guard(g_index_mtx);
-    g_index->remove(old_key);
-    g_index->insert(new_key, val);
+void
+learnedindex_drain(void)
+{
+    if (!g_disabled_fast && g_ready) {
+        drain_pending();
+    }
 }
 
 size_t
@@ -309,21 +386,21 @@ learnedindex_delete_expired(uint32_t log_id, proc_time_i now)
         }
 
         if (r_off >= log->write_offset) {
-            learnedindex_record_delete(log_id, r_off, kv.first.exp);
+            learnedindex_record_delete(log_id, r_off, kv.first.exp, true);
             continue;
         }
 
         struct item *it = (struct item *)(log->base + r_off);
         size_t it_sz = item_alloc_size(it);
         if (it_sz == 0 || r_off + it_sz > log->write_offset) {
-            learnedindex_record_delete(log_id, r_off, kv.first.exp);
+            learnedindex_record_delete(log_id, r_off, kv.first.exp, true);
             continue;
         }
 
         if (it->deleted ||
             it->expiration_time == 0 ||
             it->expiration_time > now) {
-            learnedindex_record_delete(log_id, r_off, kv.first.exp);
+            learnedindex_record_delete(log_id, r_off, kv.first.exp, true);
             continue;
         }
 
@@ -357,7 +434,7 @@ learnedindex_delete_expired(uint32_t log_id, proc_time_i now)
             reclaimed += it_sz;
         }
 
-        learnedindex_record_delete(log_id, r_off, kv.first.exp);
+        learnedindex_record_delete(log_id, r_off, kv.first.exp, true);
     }
 
     pthread_rwlock_unlock(&log->rwlock);
@@ -379,6 +456,9 @@ learnedindex_run(proc_time_i now)
         return false;
     }
 
+
+    drain_pending();
+
     struct log_stat {
         uint32_t log_id;
         uint32_t expired_items;
@@ -394,25 +474,26 @@ learnedindex_run(proc_time_i now)
     std::vector<log_stat> stats;
     stats.reserve(g_nlog);
 
-    std::vector<uint32_t> expired_cnt(g_nlog, 0);
+    std::vector<uint32_t> expired_cnt;
     {
-        li_key begin = make_key(0, 0, 0);
-        li_key end = make_key((uint32_t)now, UINT32_MAX, UINT32_MAX);
-        std::vector<std::pair<li_key, uint64_t>> result;
-        std::shared_lock<std::shared_mutex> guard(g_index_mtx);
-        g_index->range_scan(begin, end, result);
-        for (const auto &kv : result) {
-            uint32_t r_log;
-            uint32_t r_off;
-            unpack_val(kv.second, &r_log, &r_off);
-            if (r_log < g_nlog) {
-                expired_cnt[r_log]++;
+        std::unique_lock<std::shared_mutex> guard(g_index_mtx);
+        if (now > g_last_scan_at) {
+            li_key begin = make_key((uint32_t)g_last_scan_at + 1, 0, 0);
+            li_key end = make_key((uint32_t)now, UINT32_MAX, UINT32_MAX);
+            std::vector<std::pair<li_key, uint64_t>> result;
+            g_index->range_scan(begin, end, result);
+            for (const auto &kv : result) {
+                uint32_t r_log;
+                uint32_t r_off;
+                unpack_val(kv.second, &r_log, &r_off);
+                if (r_log < g_nlog) {
+                    g_expired_cnt[r_log]++;
+                }
             }
+            g_last_scan_at = now;
         }
+        expired_cnt = g_expired_cnt;
     }
-
-    g_expired_cnt = expired_cnt;
-    g_last_scan_at = now;
 
     for (uint32_t i = 0; i < g_nlog; i++) {
         struct mlog *log = &heap.mlogs[i];
@@ -507,20 +588,16 @@ learnedindex_run(proc_time_i now)
             min_dead_bytes = (64 * KiB);
         }
         if (low_space) {
-            /*
-             * Even under low-space pressure, tiny reclaim rounds tend to create
-             * GC churn without materially helping allocator headroom.
-             */
-            if (min_dead_bytes > (32 * KiB)) {
+            min_dead_bytes = (uint32_t)(st.capacity / 32);
+            if (min_dead_bytes < (32 * KiB)) {
                 min_dead_bytes = (32 * KiB);
             }
-            if (st.write_offset > 0 &&
-                ((uint64_t)st.dead_bytes * 100ULL) < ((uint64_t)st.write_offset * 2ULL) &&
-                st.dead_bytes < min_dead_bytes) {
-                continue;
-            }
         }
-        if (!low_space && st.dead_bytes < min_dead_bytes) {
+        uint64_t avg_item_bytes = st.live_bytes /
+                                  (st.live_items > 0 ? st.live_items : 1);
+        uint64_t reclaim_est = (uint64_t)st.dead_bytes +
+                               (uint64_t)st.expired_items * avg_item_bytes;
+        if (reclaim_est < min_dead_bytes) {
             continue;
         }
 
@@ -572,7 +649,12 @@ learnedindex_run(proc_time_i now)
             (now - last_gc) < li_min_interval) {
             continue;
         }
+        proc_time_i last_queued = g_last_queued_at[st.log_id];
+        if (last_queued != 0 && (now - last_queued) < 300) {
+            continue;
+        }
         mlog_schedule_gc(st.log_id);
+        g_last_queued_at[st.log_id] = now;
         if (queued_cnt < max_list) {
             if (!queued_logs.empty()) {
                 queued_logs.append(",");
@@ -604,6 +686,7 @@ learnedindex_log_has_expired(uint32_t log_id, proc_time_i now)
     if (!g_ready || log_id >= g_nlog) {
         return false;
     }
+    std::shared_lock<std::shared_mutex> guard(g_index_mtx);
     if (g_expired_cnt.size() != g_nlog) {
         return false;
     }

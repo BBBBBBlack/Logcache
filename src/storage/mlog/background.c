@@ -1275,6 +1275,7 @@ background_main(void *data)
     const useconds_t far_idle_sleep_us = 20000;
 
     while (!stop) {
+        learnedindex_drain();
         if (_gc_disabled()) {
             usleep(deep_idle_sleep_us);
             continue;
